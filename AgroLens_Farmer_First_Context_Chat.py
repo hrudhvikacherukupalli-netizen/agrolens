@@ -1,0 +1,1195 @@
+import textwrap
+import csv
+import io
+import re
+from xml.sax.saxutils import escape as xml_escape
+from datetime import datetime
+from html import escape
+
+import streamlit as st
+import torch
+import torch.nn as nn
+
+from PIL import Image
+from torchvision import models
+from torchvision.models import MobileNet_V2_Weights
+
+
+# ============================================================
+# PAGE SETTINGS
+# ============================================================
+
+st.set_page_config(
+    page_title="AgroLens",
+    page_icon="🌿",
+    layout="wide"
+)
+
+
+# ============================================================
+# CLEAN CSS
+# ============================================================
+
+css = textwrap.dedent("""
+<style>
+
+/* =========================================================
+   AGROLENS DARK THEME
+   ========================================================= */
+
+.stApp {
+    background: #0d1712;
+    color: #e8f1eb;
+}
+
+.block-container {
+    max-width: 1100px;
+    padding-top: 2rem;
+    padding-bottom: 3rem;
+}
+
+
+/* ---------- Header ---------- */
+
+.brand {
+    font-size: 25px;
+    font-weight: 800;
+    color: #e8f1eb !important;
+}
+
+.tagline {
+    color: #9aaa9f !important;
+    font-size: 13px;
+    margin-top: -5px;
+}
+
+
+/* ---------- Hero ---------- */
+
+.hero-title {
+    text-align: center;
+    font-size: 46px;
+    font-weight: 800;
+    color: #f0f7f2 !important;
+    margin-top: 35px;
+    margin-bottom: 8px;
+}
+
+.hero-title span {
+    color: #72c88a !important;
+}
+
+.hero-text {
+    text-align: center;
+    max-width: 650px;
+    margin: auto;
+    color: #aab9b0 !important;
+    font-size: 16px;
+    line-height: 1.6;
+    margin-bottom: 35px;
+}
+
+
+/* ---------- Section titles ---------- */
+
+.section-title {
+    font-size: 19px;
+    font-weight: 750;
+    color: #dcebe1 !important;
+    margin-top: 25px;
+    margin-bottom: 12px;
+}
+
+
+/* ---------- Upload ---------- */
+
+[data-testid="stFileUploader"] {
+    background: #17231c !important;
+    border: 1px dashed #456450 !important;
+    border-radius: 16px;
+    padding: 10px;
+}
+
+[data-testid="stFileUploader"] * {
+    color: #dce8df !important;
+}
+
+
+/* ---------- Cards ---------- */
+
+.card {
+    background: #17231c;
+    border: 1px solid #2d4635;
+    border-radius: 16px;
+    padding: 18px;
+    text-align: center;
+    min-height: 100px;
+}
+
+.card-icon {
+    font-size: 25px;
+}
+
+.card-title {
+    font-weight: 750;
+    color: #e1eee5 !important;
+    margin-top: 6px;
+}
+
+.card-subtitle {
+    font-size: 12px;
+    color: #91a196 !important;
+}
+
+
+/* ---------- Result ---------- */
+
+.result-box {
+    background: #17231c;
+    border: 1px solid #2d4635;
+    border-radius: 18px;
+    padding: 24px;
+}
+
+.result-label {
+    color: #91a196 !important;
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+}
+
+.result-name {
+    color: #eef7f0 !important;
+    font-size: 27px;
+    font-weight: 800;
+    margin-top: 6px;
+}
+
+.confidence {
+    color: #72c88a !important;
+    font-size: 25px;
+    font-weight: 800;
+}
+
+
+/* ---------- Streamlit metrics ---------- */
+
+[data-testid="stMetric"] {
+    background: #17231c;
+    border: 1px solid #2d4635;
+    border-radius: 16px;
+    padding: 18px;
+}
+
+[data-testid="stMetricLabel"] {
+    color: #91a196 !important;
+}
+
+[data-testid="stMetricValue"] {
+    color: #eef7f0 !important;
+}
+
+[data-testid="stMetricDelta"] {
+    color: #72c88a !important;
+}
+
+
+/* ---------- Normal text ---------- */
+
+.stMarkdown,
+.stMarkdown p,
+.stMarkdown h1,
+.stMarkdown h2,
+.stMarkdown h3,
+.stMarkdown h4 {
+    color: #dcebe1;
+}
+
+
+/* ---------- How it works ---------- */
+
+.stColumns h3 {
+    color: #e5f0e8 !important;
+}
+
+.stColumns p {
+    color: #9aaa9f !important;
+}
+
+
+/* ---------- Buttons ---------- */
+
+.stButton > button {
+    background: #315d3e !important;
+    color: white !important;
+    border: 1px solid #4a7c58 !important;
+    border-radius: 10px;
+}
+
+.stButton > button:hover {
+    background: #3e7650 !important;
+    color: white !important;
+}
+
+
+/* ---------- Divider ---------- */
+
+hr {
+    border-color: #2d4635 !important;
+}
+
+
+/* ---------- Footer ---------- */
+
+.footer {
+    text-align: center;
+    color: #718077 !important;
+    font-size: 11px;
+    margin-top: 45px;
+}
+
+</style>
+""")
+
+st.markdown(css, unsafe_allow_html=True)
+
+
+# ============================================================
+# MODEL
+# ============================================================
+
+MODEL_PATH = "plant_disease_model.pth"
+
+
+@st.cache_resource
+def load_model():
+
+    device = torch.device("cpu")
+
+    checkpoint = torch.load(
+        MODEL_PATH,
+        map_location=device,
+        weights_only=True
+    )
+
+    class_names = checkpoint["class_names"]
+    num_classes = checkpoint["num_classes"]
+
+    model = models.mobilenet_v2(weights=None)
+
+    model.classifier[1] = nn.Linear(
+        model.classifier[1].in_features,
+        num_classes
+    )
+
+    model.load_state_dict(
+        checkpoint["model_state_dict"]
+    )
+
+    model.to(device)
+    model.eval()
+
+    weights = MobileNet_V2_Weights.IMAGENET1K_V1
+    transform = weights.transforms()
+
+    return model, class_names, transform, device
+
+
+# ============================================================
+# PREDICTION
+# ============================================================
+
+def predict(image, model, transform, class_names, device, selected_crop):
+
+    image_tensor = transform(image).unsqueeze(0).to(device)
+
+    with torch.no_grad():
+        output = model(image_tensor)
+
+        # Only allow diseases belonging to the selected crop
+        allowed_indices = [
+            i for i, name in enumerate(class_names)
+            if name.startswith(selected_crop + "___")
+        ]
+
+        filtered_output = torch.full_like(output, float("-inf"))
+        filtered_output[:, allowed_indices] = output[:, allowed_indices]
+
+        probabilities = torch.softmax(filtered_output, dim=1)
+
+        top_probabilities, top_indices = torch.topk(
+            probabilities,
+            k=min(3, len(allowed_indices)),
+            dim=1
+        )
+
+    predicted_index = top_indices[0][0].item()
+    confidence = top_probabilities[0][0].item() * 100
+
+    label = class_names[predicted_index]
+
+    alternatives = []
+
+    for i in range(1, min(3, len(allowed_indices))):
+        index = top_indices[0][i].item()
+        probability = top_probabilities[0][i].item() * 100
+
+        alternatives.append(
+            (class_names[index], probability)
+        )
+
+    return label, confidence, alternatives
+
+# ============================================================
+# DISPLAY NAME
+# ============================================================
+
+def readable_name(label):
+
+    return label.replace("___", " — ").replace("_", " ")
+
+# ============================================================
+# DISEASE INFORMATION & SUGGESTIONS
+# ============================================================
+
+DISEASE_INFO = {
+
+    "Corn___Common_Rust": {
+        "title": "Corn Common Rust",
+        "crop": "Corn",
+        "summary": "A fungal disease that can cause rust-colored spots and reduce plant vigor.",
+        "suggestions": [
+            "Monitor the crop regularly for new rust symptoms.",
+            "Use corn varieties with good resistance where available.",
+            "Remove heavily infected plant material after harvest.",
+            "Maintain good field management and avoid unnecessary plant stress.",
+            "If the disease is severe, consult a local agricultural expert about approved fungicide options."
+        ]
+    },
+
+    "Corn___Gray_Leaf_Spot": {
+        "title": "Corn Gray Leaf Spot",
+        "crop": "Corn",
+        "summary": "A fungal disease that produces gray or tan lesions on corn leaves.",
+        "suggestions": [
+            "Use resistant or tolerant corn varieties where available.",
+            "Practice crop rotation to reduce disease pressure.",
+            "Manage infected crop residue appropriately.",
+            "Monitor lower leaves for early symptoms.",
+            "For severe outbreaks, consult local agricultural guidance about approved treatments."
+        ]
+    },
+
+    "Corn___Healthy": {
+        "title": "Healthy Corn",
+        "crop": "Corn",
+        "summary": "The uploaded image appears consistent with a healthy corn leaf.",
+        "suggestions": [
+            "Continue regular crop monitoring.",
+            "Maintain appropriate irrigation and soil nutrition.",
+            "Watch for changes in leaf color, spots, or lesions.",
+            "Use good field sanitation and crop management practices."
+        ]
+    },
+
+    "Corn___Northern_Leaf_Blight": {
+        "title": "Corn Northern Leaf Blight",
+        "crop": "Corn",
+        "summary": "A fungal disease associated with elongated lesions on corn leaves.",
+        "suggestions": [
+            "Use resistant corn varieties where available.",
+            "Practice crop rotation.",
+            "Manage infected crop residue after harvest.",
+            "Inspect fields regularly during humid conditions.",
+            "For significant disease pressure, seek local agricultural advice about approved treatments."
+        ]
+    },
+
+    "Potato___Early_Blight": {
+        "title": "Potato Early Blight",
+        "crop": "Potato",
+        "summary": "A fungal disease that commonly produces dark spots on potato leaves.",
+        "suggestions": [
+            "Remove or properly manage heavily infected plant material.",
+            "Avoid prolonged leaf wetness where possible.",
+            "Maintain adequate plant nutrition and avoid plant stress.",
+            "Practice crop rotation between potato crops.",
+            "For severe disease, consult local agricultural guidance about approved fungicide options."
+        ]
+    },
+
+    "Potato___Healthy": {
+        "title": "Healthy Potato",
+        "crop": "Potato",
+        "summary": "The uploaded image appears consistent with a healthy potato leaf.",
+        "suggestions": [
+            "Continue regular inspection of the crop.",
+            "Maintain appropriate irrigation and nutrition.",
+            "Monitor for early signs of blight or other leaf diseases.",
+            "Use healthy planting material and good field sanitation."
+        ]
+    },
+
+    "Potato___Late_Blight": {
+        "title": "Potato Late Blight",
+        "crop": "Potato",
+        "summary": "A serious disease of potato that can spread rapidly under cool and wet conditions.",
+        "suggestions": [
+            "Inspect the crop frequently, especially during cool and wet weather.",
+            "Remove and properly manage severely infected plant material.",
+            "Avoid unnecessary leaf wetness where possible.",
+            "Use healthy planting material and appropriate crop rotation.",
+            "Because late blight can spread rapidly, seek local agricultural advice promptly for severe cases."
+        ]
+    },
+
+    "Rice___Brown_Spot": {
+        "title": "Rice Brown Spot",
+        "crop": "Rice",
+        "summary": "A fungal disease that produces brown lesions on rice leaves.",
+        "suggestions": [
+            "Maintain balanced crop nutrition.",
+            "Use healthy, quality seed.",
+            "Monitor fields regularly for expanding brown lesions.",
+            "Practice appropriate water and field management.",
+            "Consult local agricultural guidance if symptoms become widespread."
+        ]
+    },
+
+    "Rice___Healthy": {
+        "title": "Healthy Rice",
+        "crop": "Rice",
+        "summary": "The uploaded image appears consistent with a healthy rice leaf.",
+        "suggestions": [
+            "Continue regular field monitoring.",
+            "Maintain appropriate water and nutrient management.",
+            "Use healthy seed for future planting.",
+            "Monitor for unusual spots, discoloration, or lesions."
+        ]
+    },
+
+    "Rice___Leaf_Blast": {
+        "title": "Rice Leaf Blast",
+        "crop": "Rice",
+        "summary": "A fungal disease that can produce characteristic lesions on rice leaves.",
+        "suggestions": [
+            "Use rice varieties with suitable resistance where available.",
+            "Avoid excessive nitrogen application.",
+            "Maintain balanced crop nutrition.",
+            "Monitor the field regularly, particularly during favorable weather.",
+            "For serious outbreaks, consult local agricultural experts about approved disease-management options."
+        ]
+    },
+
+    "Rice___Neck_Blast": {
+        "title": "Rice Neck Blast",
+        "crop": "Rice",
+        "summary": "A form of rice blast that affects the neck area of the panicle and can reduce grain production.",
+        "suggestions": [
+            "Monitor the crop carefully around the flowering stage.",
+            "Use resistant varieties where available.",
+            "Maintain balanced nitrogen management.",
+            "Use healthy seed and good field management practices.",
+            "Seek local agricultural guidance promptly when neck blast is suspected."
+        ]
+    },
+
+    "Wheat___Brown_Rust": {
+        "title": "Wheat Brown Rust",
+        "crop": "Wheat",
+        "summary": "A fungal rust disease that produces brown-orange pustules on wheat leaves.",
+        "suggestions": [
+            "Monitor the crop regularly for new rust symptoms.",
+            "Use rust-resistant wheat varieties where available.",
+            "Remove volunteer wheat and manage crop residues appropriately.",
+            "Monitor disease development during favorable weather.",
+            "Consult local agricultural guidance if disease levels increase significantly."
+        ]
+    },
+
+    "Wheat___Healthy": {
+        "title": "Healthy Wheat",
+        "crop": "Wheat",
+        "summary": "The uploaded image appears consistent with a healthy wheat leaf.",
+        "suggestions": [
+            "Continue regular crop monitoring.",
+            "Maintain appropriate soil nutrition and irrigation.",
+            "Use healthy seed for future crops.",
+            "Watch for rust-colored spots or other unusual leaf symptoms."
+        ]
+    },
+
+    "Wheat___Yellow_Rust": {
+        "title": "Wheat Yellow Rust",
+        "crop": "Wheat",
+        "summary": "A fungal rust disease that commonly produces yellow-orange streaks or pustules on wheat leaves.",
+        "suggestions": [
+            "Monitor the crop regularly for spreading yellow rust symptoms.",
+            "Use resistant wheat varieties where available.",
+            "Scout neighboring areas because rust can spread between plants and fields.",
+            "Maintain balanced crop nutrition.",
+            "For significant outbreaks, consult local agricultural guidance about approved disease-management options."
+        ]
+    }
+}
+
+
+
+# AGROLENS GARDEN — FOUR-PAGE FARMER-FIRST EXPERIENCE
+st.markdown("""<style>
+.stApp {background:radial-gradient(ellipse at 90% 0%,#153a2d 0%,#0b1714 42%,#08120f 100%) !important;color:#e9f6ed !important;}
+.block-container {max-width:1180px;padding-top:1.5rem;padding-bottom:3rem;}
+[data-testid="stSidebar"] {background:#101f1a !important;border-right:1px solid #294639;}
+[data-testid="stSidebar"] * {color:#e1f1e6 !important;}
+.stMarkdown,.stMarkdown p,.stMarkdown h1,.stMarkdown h2,.stMarkdown h3,.stMarkdown h4,
+.stCaption, label, [data-testid="stWidgetLabel"] * {color:#e4f1e8 !important;}
+.stButton>button {background:#247a54 !important;color:white !important;border:1px solid #3b956b !important;border-radius:13px !important;padding:.65rem 1.4rem !important;font-weight:700;}
+.stButton>button:hover {background:#319766 !important;}
+[data-testid="stFileUploader"] {background:#14251e !important;border:2px dashed #4a8060 !important;border-radius:18px !important;}
+[data-testid="stFileUploader"] * {color:#e0f1e5 !important;}
+[data-testid="stExpander"] {background:#15261f;border:1px solid #294638;border-radius:14px;}
+[data-testid="stAlert"] {border-radius:14px;}
+[data-testid="stMetric"] {background:#15261f !important;border:1px solid #294638 !important;}
+[data-testid="stMetric"] * {color:#e5f3e9 !important;}
+[data-testid="stChatMessage"] {background:#14261e;border:1px solid #294638;border-radius:16px;margin-bottom:8px;}
+[data-testid="stChatInput"] {background:#14261e;}
+.hero-new {background:linear-gradient(115deg,rgba(8,43,31,.96),rgba(27,100,66,.88)),radial-gradient(circle at 90% 20%,#5cc58c,transparent 50%);border:1px solid #356e50;border-radius:28px;padding:50px 45px;margin:12px 0 28px;color:white;box-shadow:0 16px 45px #0005;}
+.hero-new h1 {font-size:clamp(32px,5vw,55px);color:#fff !important;line-height:1.12;margin:12px 0;letter-spacing:-1px;}
+.hero-new p {color:#dcf5e4 !important;font-size:17px;max-width:600px;line-height:1.6;}
+.eyebrow {font-size:12px;letter-spacing:2px;font-weight:800;color:#9be1b5;}
+.tile {background:linear-gradient(140deg,#1a3026,#12231c);border:1px solid #31533f;border-radius:21px;padding:25px 22px;min-height:168px;box-shadow:0 6px 25px #0003;margin:7px 0;}
+.tile h3 {font-size:20px;margin:10px 0 6px;color:#e4f5e9 !important;}
+.tile p {font-size:14px;color:#a9c7b2 !important;line-height:1.55;}
+.result-tile {background:#172a21;border:1px solid #31533f;border-radius:20px;padding:25px;margin:12px 0;box-shadow:0 6px 25px #0003;}
+.result-tile .big {font-size:27px;font-weight:800;color:#9be8b4;}
+.result-tile .small {font-size:12px;color:#b0cbb9;letter-spacing:1px;font-weight:800;}
+.footer-new {text-align:center;color:#a2b9a9;font-size:12px;margin:35px 0;}
+</style>""", unsafe_allow_html=True)
+
+@st.cache_resource
+def get_app_model():
+    return load_model()
+
+try:
+    model, class_names, transform, device = get_app_model()
+except Exception as error:
+    st.error("The saved AgroLens model could not be loaded.")
+    st.code(str(error))
+    st.stop()
+
+if "assessments" not in st.session_state:
+    st.session_state.assessments = []
+if "latest" not in st.session_state:
+    st.session_state.latest = None
+if "chat" not in st.session_state:
+    st.session_state.chat = []
+if "page" not in st.session_state:
+    st.session_state.page = "Home"
+
+with st.sidebar:
+    st.markdown("# 🌿 AgroLens")
+    st.caption("YOUR CROP CARE COMPANION")
+    st.divider()
+    st.radio("Explore", ["Home", "Scan Plant", "My Care Plan", "Crop Companion", "Farm Insights", "Learn & About"], key="page")
+    st.divider()
+    st.markdown("**Growing healthier crops, one leaf at a time.**")
+    st.caption("A student-built plant health screening tool.")
+    st.caption("🌽 Corn  ·  🥔 Potato  ·  🌾 Rice  ·  🌿 Wheat")
+
+
+def assessment(image, crop):
+    label, confidence, alternatives = predict(image, model, transform, class_names, device, crop)
+    gap = confidence - (alternatives[0][1] if alternatives else 0)
+    return {"label":label,"confidence":confidence,"alternatives":alternatives,
+            "uncertain":confidence < 70 or gap < 20}
+
+
+def show_result(result):
+    label=result["label"]
+    st.markdown(f'<div class="result-tile"><div class="small">MOST LIKELY CONDITION</div><div class="big">{escape(readable_name(label))}</div><p style="color:#b4d0bd">Model score: <b>{result["confidence"]:.1f}%</b></p></div>',unsafe_allow_html=True)
+    if result["uncertain"]:
+        st.warning("⚠️ This result needs a second look. The model has a low top score or close alternatives. Try another photo and consider expert advice.")
+    else:
+        st.info("The model favors this condition. Even a high score cannot guarantee a correct diagnosis.")
+    st.markdown("**Other possible conditions**")
+    st.progress(result["confidence"]/100,text=f'{readable_name(label)} · {result["confidence"]:.1f}%')
+    for alt,score in result["alternatives"]:
+        st.progress(score/100,text=f'{readable_name(alt)} · {score:.1f}%')
+    info=DISEASE_INFO.get(label)
+    if info:
+        st.markdown("### 🌱 What you can do")
+        st.write(info["summary"])
+        for tip in info["suggestions"]:
+            st.markdown("- "+tip)
+
+
+def make_summary(crop,items,summary):
+    lines=["AGROLENS — PLANT HEALTH SUMMARY",datetime.now().strftime("%d %B %Y, %I:%M %p"),
+           "Crop: "+crop,"Images: "+str(len(items)),"",summary,""]
+    for item in items:
+        r=item["result"]
+        lines += [f'{item["filename"]}: {readable_name(r["label"])} ({r["confidence"]:.1f}% model score)']
+    lines += ["","Results are screening estimates, not confirmed diagnoses.",
+              "If results conflict or symptoms spread, consult a local agricultural expert."]
+    return "\n".join(lines)
+
+
+def pdf_styles():
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib import colors
+    styles=getSampleStyleSheet()
+    styles.add(ParagraphStyle(name="AgroTitle",parent=styles["Title"],fontSize=23,leading=29,textColor=colors.HexColor("#15583b"),spaceAfter=15))
+    styles.add(ParagraphStyle(name="AgroHeading",parent=styles["Heading2"],textColor=colors.HexColor("#15583b"),spaceBefore=13,spaceAfter=7))
+    styles.add(ParagraphStyle(name="AgroBody",parent=styles["BodyText"],fontSize=10,leading=15,spaceAfter=7))
+    styles.add(ParagraphStyle(name="AgroSmall",parent=styles["BodyText"],fontSize=8,leading=12,textColor=colors.HexColor("#526358"),spaceAfter=7))
+    return styles
+
+
+def pdf_document(story):
+    from reportlab.platypus import SimpleDocTemplate
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    buf=io.BytesIO()
+    doc=SimpleDocTemplate(buf,pagesize=A4,rightMargin=19*mm,leftMargin=19*mm,topMargin=19*mm,bottomMargin=19*mm,
+                          title="AgroLens Crop Health Report")
+    doc.build(story)
+    return buf.getvalue()
+
+
+def checklist_pdf(plan):
+    from reportlab.platypus import Paragraph, Spacer
+    from reportlab.lib.units import mm
+    styles=pdf_styles()
+    story=[Paragraph("AgroLens | Field Observation Checklist",styles["AgroTitle"]),
+           Paragraph(datetime.now().strftime("Prepared %d %B %Y"),styles["AgroSmall"])]
+    for line in plan.splitlines():
+        line=line.strip()
+        if not line: continue
+        if line.startswith("### "):
+            story.append(Paragraph(xml_escape(line[4:]),styles["AgroHeading"]))
+        else:
+            clean=re.sub(r"\*\*(.*?)\*\*",r"\1",line).strip("*")
+            story.append(Paragraph(xml_escape(clean),styles["AgroBody"]))
+    story.append(Spacer(1,5*mm))
+    story.append(Paragraph("This is an observation aid, not a diagnosis or treatment prescription.",styles["AgroSmall"]))
+    return pdf_document(story)
+
+
+def expert_report_pdf(latest, observations):
+    from reportlab.platypus import Paragraph, Spacer, Image as PDFImage, KeepTogether
+    from reportlab.lib.units import mm
+    styles=pdf_styles()
+    story=[Paragraph("AgroLens | Crop Health Assessment",styles["AgroTitle"]),
+           Paragraph("Report prepared: "+datetime.now().strftime("%d %B %Y, %I:%M %p"),styles["AgroSmall"]),
+           Paragraph("For discussion with an agricultural expert - not a confirmed diagnosis.",styles["AgroBody"]),
+           Paragraph("Crop: "+xml_escape(latest["crop"])+" | Photos reviewed: "+str(len(latest["results"])),styles["AgroBody"]),
+           Paragraph("Assessment summary",styles["AgroHeading"]),
+           Paragraph(xml_escape(latest["summary"]),styles["AgroBody"]),
+           Paragraph("Field observations supplied by user",styles["AgroHeading"])]
+    for title,key in [("Observed extent", "extent"),("Symptoms first noticed", "onset"),("Location / field reference", "location"),("Additional notes", "notes")]:
+        story.append(Paragraph("<b>"+title+":</b> "+xml_escape(observations.get(key) or "Not provided"),styles["AgroBody"]))
+    story.append(Paragraph("Severity assessment",styles["AgroHeading"]))
+    story.append(Paragraph("<b>AI-estimated disease severity: Not available.</b> AgroLens classifies image appearance; it does not measure infected leaf area, field-wide disease severity, or disease progression. The user-reported extent above is not a verified severity grade.",styles["AgroBody"]))
+    for i,item in enumerate(latest["results"],1):
+        result=item["result"]
+        story.append(Paragraph("Photo "+str(i)+" - "+xml_escape(item["filename"]),styles["AgroHeading"]))
+        photo=item["image"].copy()
+        photo.thumbnail((950,750))
+        imgbytes=io.BytesIO()
+        photo.save(imgbytes,format="JPEG",quality=82)
+        imgbytes.seek(0)
+        w,h=photo.size
+        scale=min(145*mm/w,83*mm/h)
+        story.append(PDFImage(imgbytes,width=w*scale,height=h*scale))
+        story.append(Spacer(1,3*mm))
+        story.append(Paragraph("<b>Top image classification:</b> "+xml_escape(readable_name(result["label"]))+f' ({result["confidence"]:.1f}% model score)',styles["AgroBody"]))
+        alternatives=", ".join(f'{readable_name(name)} ({score:.1f}%)' for name,score in result["alternatives"])
+        story.append(Paragraph("<b>Other possible conditions:</b> "+xml_escape(alternatives or "None"),styles["AgroBody"]))
+        story.append(Paragraph("<b>Uncertainty flag:</b> "+("Yes - review recommended" if result["uncertain"] else "No threshold triggered; prediction still not guaranteed"),styles["AgroBody"]))
+        info=DISEASE_INFO.get(result["label"])
+        if info:
+            story.append(Paragraph("<b>About this possible condition:</b> "+xml_escape(info["summary"]),styles["AgroBody"]))
+            story.append(Paragraph("<b>General observation and care suggestions:</b>",styles["AgroBody"]))
+            for tip in info["suggestions"]:
+                story.append(Paragraph("- "+xml_escape(tip),styles["AgroBody"]))
+    story.append(Paragraph("Questions for the agricultural expert",styles["AgroHeading"]))
+    for q in ["Do the visible symptoms match the AI-suggested condition?", "What other diseases or non-disease causes should be ruled out?", "How should actual disease severity and field spread be assessed?", "What locally appropriate follow-up or management is recommended?"]:
+        story.append(Paragraph("- "+xml_escape(q),styles["AgroBody"]))
+    story.append(Paragraph("Important limitations",styles["AgroHeading"]))
+    story.append(Paragraph("Model scores are relative to the selected crop's supported classes and are not calibrated probabilities of correctness. The model cannot confirm a disease, estimate severity, or assess the whole field from these photos. Consult a qualified agricultural expert before treatment decisions.",styles["AgroSmall"]))
+    return pdf_document(story)
+
+
+def companion_answer(question):
+    """Conservative offline FAQ assistant, grounded in selected crop/condition and scan."""
+    q = re.sub(r"\s+", " ", question.lower()).strip()
+    crop = st.session_state.get("advisor_crop", "Rice")
+    latest = st.session_state.get("latest")
+    chosen = st.session_state.get("advisor_condition", "Choose a condition")
+    crop_labels = [k for k in DISEASE_INFO if k.startswith(crop + "___")]
+
+    # Explicit disease names in the question take precedence over the dropdown.
+    # Longer names first avoids partial-name collisions.
+    explicit = []
+    for key in DISEASE_INFO:
+        condition = key.split("___", 1)[1].replace("_", " ").lower()
+        full = readable_name(key).lower().replace(" — ", " ")
+        if full in q or (condition in q and key.startswith(crop + "___")):
+            explicit.append(key)
+    key = max(explicit, key=len) if explicit else None
+    if not key and chosen in crop_labels:
+        key = chosen
+    if not key and latest and latest["crop"] == crop and latest["results"]:
+        key = latest["results"][0]["result"]["label"]
+
+    def has(*phrases):
+        return any(phrase in q for phrase in phrases)
+
+    if not q:
+        return "Please enter a question about your crop or its symptoms."
+    if has("hello", "hi there", "hey", "good morning"):
+        return f"Hello! I'm ready to help with **{crop}**. Select a condition or scan a leaf, then ask about symptoms, prevention, or next steps."
+    if has("compare", "disagree", "different results", "agreement"):
+        if not latest or latest["crop"] != crop:
+            return f"I don't have a recent **{crop}** multi-photo scan to compare. Scan multiple {crop.lower()} leaves first."
+        labels = [readable_name(x["result"]["label"]) for x in latest["results"]]
+        return (f"Your last **{crop}** scan includes **{len(labels)}** photo(s) and **{len(set(labels))}** different top classification(s). "
+                + latest["summary"] + "\n\nAgreement does not confirm a diagnosis.")
+    if has("my scan", "last scan", "my result", "my prediction", "what did you detect", "what was detected"):
+        if not latest:
+            return "You haven't scanned a crop yet. Open **Scan Plant** and take or upload a photograph."
+        if latest["crop"] != crop:
+            return f"Your most recent scan was **{latest['crop']}**, but you selected **{crop}** here. Change the crop selector to discuss that scan."
+        parts = [f"- {readable_name(x['result']['label'])}: {x['result']['confidence']:.1f}% model score" for x in latest["results"]]
+        return "**Your latest scan:**\n" + "\n".join(parts) + "\n\n" + latest["summary"] + "\n\nThese are not confirmed diagnoses."
+    if has("confidence", "accuracy", "certain", "how sure", "reliable", "trust", "probability"):
+        return ("The displayed score ranks supported conditions for the selected crop. It is **not a calibrated probability that the diagnosis is correct**. "
+                "The model scored **93.1%** on its original test set but has made confident mistakes on unfamiliar photos, especially Wheat Yellow Rust. "
+                "For important decisions, verify symptoms with a local agricultural expert.")
+    if has("photo", "picture", "upload", "camera", "blurry", "take a photo"):
+        return "Take a sharp photo in even daylight, showing the affected leaf and a close-up of symptoms. You can use **Take a photo** or **Upload photos** on the Scan Plant page."
+    if has("spreading", "urgent", "severe", "quickly", "emergency"):
+        return "Inspect several plants, record when symptoms appeared, and contact a local agricultural extension officer promptly if the problem is spreading. A photograph alone cannot establish severity or prescribe treatment."
+    if has("fertilizer", "fertiliser", "pesticide", "fungicide", "dosage", "dose", "chemical", "spray", "medicine"):
+        return ("I can't recommend a specific chemical, dose, or spray schedule from this information. "
+                "The correct choice depends on a verified diagnosis, local approvals, crop stage, and field conditions. Consult a local agricultural specialist and follow product labels.")
+    if has("weather", "temperature", "rain forecast", "humidity today", "tomorrow"):
+        return "I don't have live weather data. Check a local weather service and note recent rainfall and humidity when discussing crop symptoms with an expert."
+
+    if has("yellow rust", "stripe rust") and crop == "Wheat" and not key:
+        key = "Wheat___Yellow_Rust"
+    if has("brown rust", "leaf rust") and crop == "Wheat" and not key:
+        key = "Wheat___Brown_Rust"
+
+    if has("difference between", "difference", "distinguish", "versus", " vs ") and crop == "Wheat" and has("rust"):
+        return ("**Wheat Yellow Rust** often forms yellow-orange pustules in long parallel stripes. "
+                "**Wheat Brown Rust** more often has scattered orange-brown pustules. Appearance can overlap, so confirm with a crop specialist. "
+                "AgroLens is known to confuse unfamiliar Yellow Rust images with Brown Rust.")
+
+    if key and has("symptom", "sign", "look like", "what is", "explain", "cause", "meaning", "about", "identify"):
+        info = DISEASE_INFO[key]
+        return f"**{info['title']}**\n\n{info['summary']}\n\nThis description is general information, not confirmation of your plant's condition."
+    if key and has("care", "prevent", "avoid", "manage", "treat", "treatment", "control", "next", "what should", "help", "stop", "protect", "recommend"):
+        info = DISEASE_INFO[key]
+        tips = "\n".join("- " + tip for tip in info["suggestions"])
+        return f"**General care guidance for {info['title']}**\n\n{tips}\n\nThese are general suggestions; verify the condition before choosing treatment."
+    if key and has("is it", "does my", "do i have", "confirmed", "diagnosis"):
+        return (f"I can't confirm **{readable_name(key)}** from chat alone. The selection is context, not proof of disease. "
+                "A photo-based prediction also needs symptom verification.")
+    if key and has("it", "this disease", "this condition", "tell me more"):
+        info = DISEASE_INFO[key]
+        return f"**{info['title']}**: {info['summary']}\n\nAsk me about its symptoms or general care steps."
+
+    if has("which disease", "what disease", "diagnose", "identify my crop"):
+        return "I can't diagnose a crop from text alone. Use **Scan Plant** for an AI screening result, then check the symptoms and seek expert confirmation."
+    if has("what crops", "supported crops", "how many diseases"):
+        return "AgroLens supports **Corn, Potato, Rice, and Wheat**, with **14 crop-condition classes** in total. It cannot identify every possible plant problem."
+    if has("how does", "how it works", "model", "mobilenet"):
+        return "AgroLens uses a **MobileNetV2** image classifier trained for 14 crop-condition classes. You choose the crop, supply a photo, and the app ranks conditions for that crop. See **Learn & About** for evaluation and limitations."
+
+    return (f"I don't know enough to answer that reliably for **{crop}**" +
+            (f" ({readable_name(key)})" if key else "") +
+            ". I can explain supported disease symptoms, general care, photo-taking, and your latest scan. "
+            "For other questions, please ask a qualified local agricultural expert.")
+
+
+def guided_check(crop, symptom, spread, stage):
+    """Observational triage, not disease identification."""
+    lines=[f"### Your {crop} observation plan",
+           f"**What you noticed:** {symptom.lower()}; {spread.lower()}; {stage.lower()}.",
+           "**Next steps**",
+           "1. Photograph the affected leaf in daylight and capture a wider view of the plant.",
+           "2. Check a few other plants and note whether the pattern is changing.",
+           "3. Review recent rain, irrigation, or nutrient changes without assuming a cause."]
+    if spread == "Spreading quickly":
+        lines.append("4. **Priority:** Seek local agricultural advice promptly because the symptoms are spreading.")
+    elif spread == "Several plants affected":
+        lines.append("4. Monitor the affected area closely and ask a local crop specialist if symptoms persist.")
+    else:
+        lines.append("4. Recheck the plant over the next few days and record any changes.")
+    if symptom == "Spots or lesions":
+        lines.append("**Photo tip:** Include a close-up showing the shape and edges of the spots.")
+    elif symptom == "Yellowing or discoloration":
+        lines.append("**Photo tip:** Include both affected and unaffected leaves for comparison.")
+    elif symptom == "Wilting or drooping":
+        lines.append("**Note:** Wilting can have several causes; a leaf-image classifier cannot determine the cause reliably.")
+    lines.append("*This checklist organizes observations. It does not diagnose a disease or prescribe treatment.*")
+    return "\n\n".join(lines)
+
+
+# ============================================================
+# FARMER-FIRST EXPERIENCE — six connected pages
+# ============================================================
+
+st.markdown("""<style>
+/* Responsive farmer-first polish */
+.block-container {max-width:1250px !important;}
+[data-testid="stSidebar"] {min-width:245px;}
+[data-testid="stTabs"] button {font-weight:650;}
+[data-testid="stCameraInput"] {border-radius:18px;}
+[data-testid="stDownloadButton"] button {border-radius:12px !important;}
+[data-testid="stForm"] {background:#14261e;border:1px solid #294638;border-radius:18px;padding:18px;}
+[data-testid="stCheckbox"] label {font-size:15px;}
+[data-testid="stDataFrame"] {border-radius:14px;overflow:hidden;}
+.step-card {background:#14261e;border:1px solid #2d5140;border-radius:17px;padding:20px;margin:8px 0;}
+.step-card h3 {margin:4px 0 8px !important;}
+.step-card p {color:#b4d0bd !important;}
+@media(max-width:650px){.hero-new{padding:26px 20px !important;border-radius:19px !important;}.hero-new h1{font-size:32px !important;}.tile{min-height:120px;padding:16px;}}
+</style>""", unsafe_allow_html=True)
+
+if "care_tasks" not in st.session_state:
+    st.session_state.care_tasks = []
+if "care_source" not in st.session_state:
+    st.session_state.care_source = ""
+if "scan_mode" not in st.session_state:
+    st.session_state.scan_mode = "Upload photos"
+
+
+def build_care_tasks(latest):
+    """Observation-oriented tasks; no prescriptions or severity claims."""
+    crop = latest["crop"]
+    labels = [item["result"]["label"] for item in latest["results"]]
+    tasks = [
+        "Take a clear close-up and a full-leaf photograph for comparison",
+        "Inspect a few nearby plants for similar symptoms",
+        "Record the date and whether symptoms have spread",
+        "Check recent rainfall, irrigation, and crop conditions",
+        "Review changes in the leaves after 2–3 days",
+    ]
+    if any("Healthy" not in label for label in labels):
+        tasks.append("Discuss persistent or spreading symptoms with a local agricultural expert")
+    if crop == "Wheat" and "Wheat___Brown_Rust" in labels:
+        tasks.append("Check for long parallel yellow-orange stripes; AI can confuse Wheat Yellow Rust with Brown Rust")
+    if crop == "Rice" and any(x in labels for x in ("Rice___Brown_Spot", "Rice___Leaf_Blast")):
+        tasks.append("Compare lesion shapes carefully; AI can confuse Rice Brown Spot and Leaf Blast")
+    return [{"task": t, "done": False} for t in tasks]
+
+
+def start_care_plan():
+    latest = st.session_state.latest
+    if latest:
+        st.session_state.care_tasks = build_care_tasks(latest)
+        st.session_state.care_source = latest["crop"] + " · " + datetime.now().strftime("%d %b %Y %H:%M")
+        st.session_state.page = "My Care Plan"
+
+
+def render_recent():
+    if not st.session_state.assessments:
+        st.info("No scans recorded in this browser session. Scan a crop to get started.")
+        return
+    for a in reversed(st.session_state.assessments[-8:]):
+        with st.expander(f'{a["crop"]} · {a["time"]}'):
+            st.write(a["summary"])
+            for item in a["results"]:
+                st.write(f'{item["filename"]} — {readable_name(item["result"]["label"])}')
+
+
+if st.session_state.page == "Home":
+    st.markdown("""<div class="hero-new"><div class="eyebrow">WELCOME TO AGROLENS · YOUR FARM COMPANION</div><h1>Know your crop.<br>Care with confidence.</h1><p>Take or upload a leaf photo, explore possible conditions, and follow a simple care checklist. Made for farmers, powered by machine learning.</p></div>""", unsafe_allow_html=True)
+    if st.button("📷 Check my crop now", type="primary", use_container_width=True):
+        st.session_state.page = "Scan Plant"
+        st.rerun()
+    st.markdown("### What would you like to do?")
+    c1,c2,c3 = st.columns(3, gap="medium")
+    for col, icon, title, detail, destination in [
+        (c1,"📷","Check a crop","Use your camera or upload leaf photos.","Scan Plant"),
+        (c2,"🗓️","My care plan","Follow simple observation tasks.","My Care Plan"),
+        (c3,"💬","Ask AgroLens","Get practical crop-care explanations.","Crop Companion"),
+    ]:
+        with col:
+            st.markdown(f'<div class="tile"><div style="font-size:30px">{icon}</div><h3>{title}</h3><p>{detail}</p></div>', unsafe_allow_html=True)
+            if st.button(f"Open {title}", key="home_"+destination, use_container_width=True):
+                st.session_state.page=destination
+                st.rerun()
+    st.markdown("### Crops we support")
+    cols=st.columns(4)
+    for col,(emoji,name) in zip(cols,[("🌽","Corn"),("🥔","Potato"),("🌾","Rice"),("🌿","Wheat")]):
+        with col:
+            st.markdown(f'<div class="tile" style="min-height:115px;text-align:center"><div style="font-size:32px">{emoji}</div><h3>{name}</h3></div>',unsafe_allow_html=True)
+    a,b,c=st.columns(3)
+    a.metric("Supported crops","4")
+    b.metric("Recognized conditions","14")
+    c.metric("Scans this session",str(len(st.session_state.assessments)))
+    st.info("AgroLens provides AI screening, not a confirmed diagnosis. Its original test accuracy does not guarantee performance on new photos.")
+
+elif st.session_state.page == "Scan Plant":
+    st.title("📷 Check my crop")
+    st.write("**1. Choose your crop.  2. Take or upload a photo.  3. View your assessment and care plan.**")
+    crop=st.selectbox("Which crop are you checking?",["Corn","Potato","Rice","Wheat"])
+    st.caption("Choose the correct crop: AgroLens only compares conditions for the selected crop.")
+    mode=st.radio("How would you like to add photos?",["Upload photos","Take a photo"],horizontal=True,key="scan_mode")
+    selected=[]
+    if mode == "Upload photos":
+        files=st.file_uploader("Choose up to 5 photos of the same crop",type=["png","jpg","jpeg","webp"],accept_multiple_files=True,key="crop_upload")
+        selected=list(files or [])
+    else:
+        captured=st.camera_input("Take a clear picture of the leaf",key="crop_camera")
+        if captured is not None:
+            selected=[captured]
+        st.caption("Camera access depends on your device and browser permissions. You can switch to Upload photos at any time.")
+    with st.expander("📸 Tips for a useful photo"):
+        st.write("Use natural daylight, keep the leaf in focus, and avoid strong shadows. Photograph the affected area clearly. For multiple images, use the same crop.")
+    if len(selected)>5:
+        st.warning("Please select no more than five photos.")
+    if selected:
+        st.caption(f"{len(selected)} photo(s) selected")
+    if st.button("🔎 Analyze my crop",type="primary",use_container_width=True,disabled=not selected or len(selected)>5):
+        results=[]
+        with st.spinner("Analyzing leaf photographs..."):
+            for f in selected:
+                try:
+                    im=Image.open(io.BytesIO(f.getvalue())).convert("RGB")
+                    results.append({"filename":f.name,"image":im,"result":assessment(im,crop)})
+                except Exception as err:
+                    st.error(f"Could not read {f.name}: {err}")
+        if results:
+            labels=[r["result"]["label"] for r in results]
+            if len(results)==1:
+                summary="One photo assessed. Consider checking other leaves if symptoms are spreading."
+            elif len(set(labels))==1:
+                summary="All photos received the same top prediction. Agreement does not prove the prediction is correct."
+            else:
+                summary="Photos received different predictions. Compare symptoms and consider expert advice."
+            n=sum(r["result"]["uncertain"] for r in results)
+            if n:
+                summary+=f" {n} photo(s) triggered an uncertainty warning."
+            st.session_state.expert_pdf=None
+            st.session_state.latest={"crop":crop,"results":results,"summary":summary}
+            st.session_state.assessments.append({"time":datetime.now().strftime("%d %b %Y %H:%M"),"crop":crop,"summary":summary,"results":[{"filename":x["filename"],"result":x["result"]} for x in results]})
+            st.success("Assessment ready. Scroll down to see your results.")
+    latest=st.session_state.latest
+    if latest:
+        st.markdown("## Your latest assessment")
+        st.caption("Showing the latest scan in this browser session. A new scan replaces this display.")
+        st.info(latest["summary"])
+        if latest["crop"]=="Wheat" and any(x["result"]["label"]=="Wheat___Brown_Rust" for x in latest["results"]):
+            st.warning("**Known model limitation:** On unfamiliar photographs, AgroLens has repeatedly mistaken Wheat Yellow Rust for Brown Rust, even with very high model scores. Check for parallel yellow-orange stripes and consult an expert before acting.")
+        if latest["crop"]=="Rice" and any(x["result"]["label"] in ("Rice___Brown_Spot","Rice___Leaf_Blast") for x in latest["results"]):
+            st.warning("**Known model limitation:** Rice Brown Spot and Rice Leaf Blast can be confused. Compare visible symptoms and seek expert advice when unsure.")
+        for i,item in enumerate(latest["results"],1):
+            st.markdown(f'### Photo {i} · {escape(item["filename"])}')
+            left,right=st.columns([1,1.15],gap="large")
+            with left: st.image(item["image"],use_container_width=True)
+            with right: show_result(item["result"])
+        if st.button("🗓️ Create a care plan from this scan",type="primary",use_container_width=True):
+            start_care_plan()
+            st.rerun()
+        st.markdown("### 📄 Download an expert-ready PDF")
+        st.write("Include leaf photos, model findings, uncertainty notes, and your field observations.")
+        with st.form("expert_report_details"):
+            a,b=st.columns(2)
+            with a:
+                extent=st.selectbox("What have you observed?",["Not sure","One leaf affected","Several leaves on one plant","Several plants affected","Symptoms spreading across the field"])
+                onset=st.text_input("When did you first notice symptoms?",placeholder="e.g. 3 days ago")
+            with b:
+                location=st.text_input("Field reference (optional)",placeholder="e.g. North plot")
+                notes=st.text_area("Additional observations",placeholder="e.g. recent rainfall or changes in leaves")
+            generate=st.form_submit_button("📄 Prepare expert report",type="primary")
+        if generate:
+            try:
+                st.session_state.expert_pdf=expert_report_pdf(latest,{"extent":extent,"onset":onset,"location":location,"notes":notes})
+                st.success("Your PDF report is ready.")
+            except ImportError:
+                st.error("Install the PDF library with: py -m pip install reportlab")
+            except Exception as err:
+                st.error(f"Could not create the report: {err}")
+        if st.session_state.get("expert_pdf"):
+            st.download_button("⬇️ Download expert report (PDF)",st.session_state.expert_pdf,file_name="AgroLens_Expert_Crop_Report.pdf",mime="application/pdf")
+
+elif st.session_state.page == "My Care Plan":
+    st.title("🗓️ My care plan")
+    st.write("A simple checklist for monitoring your crop after a scan. These are observation steps, not treatment prescriptions.")
+    if not st.session_state.care_tasks:
+        st.info("You haven't created a care plan yet. Scan a crop first, then choose **Create a care plan**.")
+        if st.session_state.latest and st.button("Create a plan from my latest scan",type="primary"):
+            start_care_plan()
+            st.rerun()
+    else:
+        st.caption("Based on: "+st.session_state.care_source)
+        tasks=st.session_state.care_tasks
+        completed=sum(bool(x["done"]) for x in tasks)
+        st.metric("Tasks completed",f"{completed} of {len(tasks)}")
+        st.progress(completed/len(tasks))
+        for i,item in enumerate(tasks):
+            checked=st.checkbox(item["task"],value=item["done"],key=f"care_{i}")
+            item["done"]=checked
+        if completed==len(tasks):
+            st.success("All observation tasks completed. Continue monitoring the crop for changes.")
+        if st.button("Start a fresh plan from latest scan"):
+            start_care_plan()
+            st.rerun()
+        plan="### AgroLens crop observation checklist\n\n"+"\n".join(("[x] " if x["done"] else "[ ] ")+x["task"] for x in tasks)
+        try:
+            st.download_button("⬇️ Download care checklist (PDF)",checklist_pdf(plan),file_name="AgroLens_Care_Plan.pdf",mime="application/pdf")
+        except ImportError:
+            st.error("Install reportlab to create PDF checklists.")
+    st.divider()
+    st.markdown("### Need more help?")
+    if st.button("💬 Ask Crop Companion"):
+        st.session_state.page="Crop Companion"
+        st.rerun()
+    st.caption("Care-plan progress is stored only in the current Streamlit session; it is not yet a permanent farm record.")
+
+elif st.session_state.page == "Crop Companion":
+    st.markdown("""<div class="hero-new" style="padding:30px 35px"><div class="eyebrow">CROP QUESTIONS, SIMPLE ANSWERS</div><h1 style="font-size:38px">💬 Ask AgroLens</h1><p>Ask about symptoms, recent scan results, photo tips, and next steps.</p></div>""",unsafe_allow_html=True)
+    st.info("This is an **offline, context-aware crop assistant**. It answers questions covered by its built-in knowledge and says when it does not know. It is not a general-purpose AI or a confirmed diagnosis service.")
+    tab_chat,tab_check,tab_history=st.tabs(["💬 Chat","🩺 Guided crop check","🕘 Recent scans"])
+    with tab_chat:
+        latest_scan = st.session_state.get("latest")
+        crop_options = ["Rice", "Corn", "Potato", "Wheat"]
+        if "advisor_crop" not in st.session_state:
+            st.session_state.advisor_crop = latest_scan["crop"] if latest_scan else "Rice"
+        st.selectbox("Which crop are you asking about?",crop_options,key="advisor_crop")
+        active_crop = st.session_state.advisor_crop
+        disease_options = ["Choose a condition"] + [k for k in DISEASE_INFO if k.startswith(active_crop + "___")]
+        if st.session_state.get("advisor_condition") not in disease_options:
+            st.session_state.advisor_condition = "Choose a condition"
+        if latest_scan and latest_scan["crop"] == active_crop and st.session_state.advisor_condition == "Choose a condition":
+            st.caption("Using your most recent scan as context when no condition is selected.")
+        st.selectbox("Condition (optional — choose one for more specific answers)",disease_options,
+                     format_func=lambda k: "Use latest scan / general crop questions" if k == "Choose a condition" else readable_name(k).split(" — ",1)[-1],
+                     key="advisor_condition")
+        if st.session_state.advisor_condition != "Choose a condition":
+            st.caption("Selected condition is a topic for questions, not a confirmed diagnosis.")
+        suggestions=["Explain my last scan","How do I care for this condition?","What are its symptoms?","Can I trust the confidence score?"]
+        cols=st.columns(2)
+        picked=None
+        for i,option in enumerate(suggestions):
+            with cols[i%2]:
+                if st.button(option,use_container_width=True,key=f"suggest_{i}"):
+                    picked=option
+        for entry in st.session_state.chat:
+            with st.chat_message(entry["role"]):
+                st.markdown(entry["content"])
+        typed=st.chat_input("Ask a question about your crop...")
+        question=typed or picked
+        if question:
+            st.session_state.chat.append({"role":"user","content":question})
+            st.session_state.chat.append({"role":"assistant","content":companion_answer(question)})
+            st.rerun()
+        if st.session_state.chat and st.button("Clear conversation"):
+            st.session_state.chat=[]
+            st.rerun()
+    with tab_check:
+        st.markdown("### Guided crop check")
+        st.write("Answer four questions to create a field observation checklist.")
+        with st.form("guided_crop_check"):
+            c1,c2=st.columns(2)
+            with c1:
+                check_crop=st.selectbox("Which crop?",["Rice","Corn","Potato","Wheat"],key="check_crop")
+                symptom=st.selectbox("What do you notice?",["Spots or lesions","Yellowing or discoloration","Wilting or drooping","Other visible change"])
+            with c2:
+                spread=st.selectbox("How widespread?",["One leaf affected","Several plants affected","Spreading quickly","Not sure"])
+                stage=st.selectbox("Growth stage",["Young plant","Growing leaves","Flowering / grain stage","Not sure"])
+            submitted=st.form_submit_button("🌱 Create observation checklist",type="primary",use_container_width=True)
+        if submitted:
+            st.session_state.guided_plan=guided_check(check_crop,symptom,spread,stage)
+        if st.session_state.get("guided_plan"):
+            st.markdown(st.session_state.guided_plan)
+            try:
+                st.download_button("⬇️ Download checklist (PDF)",checklist_pdf(st.session_state.guided_plan),file_name="AgroLens_Observation_Checklist.pdf",mime="application/pdf")
+            except ImportError:
+                st.error("Install reportlab to create PDF checklists.")
+    with tab_history:
+        render_recent()
+
+elif st.session_state.page == "Farm Insights":
+    st.title("📊 My farm insights")
+    st.write("Understand the patterns in your AgroLens scans. Charts use your **actual session results**, not invented farm data.")
+    records=st.session_state.assessments
+    if not records:
+        st.info("No data to chart yet. Scan a few leaf photos, then return here.")
+    else:
+        from collections import Counter
+        crop_counts=Counter(a["crop"] for a in records)
+        label_counts=Counter(readable_name(r["result"]["label"]) for a in records for r in a["results"])
+        photo_count=sum(len(a["results"]) for a in records)
+        a,b,c=st.columns(3)
+        a.metric("Assessments",len(records))
+        b.metric("Photos assessed",photo_count)
+        c.metric("Crops scanned",len(crop_counts))
+        st.markdown("### Scans by crop")
+        st.bar_chart([{"Crop":k,"Scans":v} for k,v in crop_counts.items()],x="Crop",y="Scans",horizontal=True)
+        st.markdown("### Most frequently suggested conditions")
+        st.bar_chart([{"Condition":k,"Photos":v} for k,v in label_counts.items()],x="Condition",y="Photos",horizontal=True)
+        st.caption("These charts show AI predictions, not confirmed disease cases or field prevalence.")
+        st.markdown("### Scan history")
+        render_recent()
+        output=io.StringIO()
+        writer=csv.writer(output)
+        writer.writerow(["Scan time","Crop","Filename","AI prediction","Model score (%)","Uncertainty flag"])
+        for a in records:
+            for item in a["results"]:
+                r=item["result"]
+                writer.writerow([a["time"],a["crop"],item["filename"],readable_name(r["label"]),f'{r["confidence"]:.2f}',r["uncertain"]])
+        st.download_button("⬇️ Download scan history (CSV)",output.getvalue(),file_name="AgroLens_Scan_History.csv",mime="text/csv")
+    st.caption("For privacy, scan history is kept in the current browser session. No location-based disease map is shown without real, verified geographic data.")
+
+else:
+    st.title("📚 Learn about AgroLens")
+    st.write("A practical crop-screening tool for farmers and a transparent machine-learning project for students and teachers.")
+    tab_faq,tab_how,tab_project=st.tabs(["❓ Frequently asked questions","⚙️ How it works","🎓 Project details"])
+    with tab_faq:
+        faqs=[
+            ("Can I take a photo instead of uploading one?","Yes. Open **Scan Plant**, select **Take a photo**, and allow your browser to use the camera. You can also choose **Upload photos** for pictures already saved on your device."),
+            ("Is the disease diagnosis confirmed?","No. AgroLens estimates which supported condition an image most resembles. A local agricultural expert may be needed to confirm the cause."),
+            ("Which crops does AgroLens support?","Corn, Potato, Rice, and Wheat. It currently recognizes 14 crop-condition categories, including healthy leaves."),
+            ("What kind of photo works best?","Use even natural light, keep the leaf sharp, and show the affected area clearly. A close-up plus a wider view can help document symptoms."),
+            ("What if the result is wrong or uncertain?","Take another photo, compare visible symptoms, and consult an expert. Some errors are highly confident, so a high score does not guarantee correctness."),
+            ("Can AgroLens tell me which pesticide to use?","No. It does not prescribe pesticides or chemical dosages. Consult local agricultural guidance before any treatment."),
+            ("What does the model score mean?","It shows how strongly the model favors one of the supported conditions for the crop you selected. It is not a calibrated probability that the diagnosis is correct."),
+            ("Can I check more than one leaf?","Yes. Upload up to five photos of the same crop. AgroLens evaluates each separately and tells you whether predictions agree."),
+            ("Can I download a report?","Yes. After scanning, enter optional field observations and generate a detailed PDF report to discuss with an agricultural expert."),
+            ("Are my previous scans saved forever?","No. The current version stores results and care-plan progress only in the active Streamlit session. Download reports or CSV history if you need copies."),
+            ("Does the chatbot use ChatGPT or the internet?","No. Crop Companion is a working offline, rule-based helper using built-in disease information and your recent scan results."),
+        ]
+        for q,a in faqs:
+            with st.expander(q):
+                st.markdown(a)
+    with tab_how:
+        st.markdown("### From a leaf photo to useful guidance")
+        for num,title,desc in [
+            ("01","Choose the crop","Pick Corn, Potato, Rice, or Wheat so AgroLens compares the appropriate categories."),
+            ("02","Capture or upload","Use your device camera or select up to five photos from your gallery."),
+            ("03","Prepare the image","The photo is resized and normalized using the same image transformations used for model evaluation."),
+            ("04","Run the neural network","A fine-tuned MobileNetV2 processes the image and produces scores for 14 crop-condition classes."),
+            ("05","Review the assessment","AgroLens displays the top condition, other supported possibilities, and important limitations."),
+            ("06","Follow up","Create a care checklist, ask the offline companion, and download a report for expert review."),
+        ]:
+            st.markdown(f'<div class="step-card"><div class="eyebrow">STEP {num}</div><h3>{title}</h3><p>{desc}</p></div>',unsafe_allow_html=True)
+    with tab_project:
+        st.markdown("### Behind the AI — teacher's view")
+        a,b,c=st.columns(3)
+        a.metric("Supported crops","4")
+        b.metric("Classification categories","14")
+        c.metric("Original V1 test accuracy","93.1%")
+        st.write("**Architecture:** MobileNetV2 image classifier with a replaced classification head, fine-tuned for crop conditions.")
+        st.write("**Dataset split:** 7,000 training images, 2,000 validation images, and 1,000 test images.")
+        st.table({"Experiment":["V1 · Production model","V2 · Extra rice images","V3 · Fine-tuning + augmentation"],"Original held-out test accuracy":["93.1%","92.7%","91.6%"]})
+        st.markdown("### Why real-world testing matters")
+        st.warning("The original model performed well on its held-out dataset but struggled on unfamiliar web photographs. In a small informal test, it classified 0 of 5 distinct Wheat Yellow Rust photos correctly, repeatedly suggesting Brown Rust. These photos were manually collected and do not establish overall real-world accuracy.")
+        st.write("**Known limitations:** Rice Brown Spot and Leaf Blast can be confused; crop selection restricts output classes; high scores can be wrong; the model does not estimate disease severity or replace field diagnosis.")
+        st.write("**Privacy:** This version does not automatically upload scans to a remote database. Session data is temporary, and downloaded files are saved only when you choose to download them.")
+        st.caption("AgroLens is an educational crop-screening project, not a certified agricultural diagnostic system.")
+
+st.markdown('<div class="footer-new">🌿 AgroLens · Understand your crop · Plan your next steps · Educational AI screening</div>',unsafe_allow_html=True)
